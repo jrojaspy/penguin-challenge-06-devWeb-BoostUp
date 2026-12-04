@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb, Uint8List;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -71,17 +70,57 @@ class _FotoMagiaHomeState extends State<FotoMagiaHome> {
   // ---------------------------------------------------------
   // 1. SELECCIÓN DE IMAGEN (Cámara o Galería)
   // ---------------------------------------------------------
+  // 1. SELECCIÓN DE IMAGEN (Cámara o Galería)
   Future<void> _pickImage(ImageSource source) async {
     // En web, el navegador maneja los permisos automáticamente
-    if (!kIsWeb) {
-      final PermissionStatus status = source == ImageSource.camera
-          ? await Permission.camera.request()
-          : await Permission.photos.request();
-
-      if (!status.isGranted) {
-        _showSnackBar('⚠️ Permiso denegado. La magia requiere tu autorización.');
-        return;
+    if (kIsWeb) {
+      try {
+        final XFile? image = await _picker.pickImage(
+          source: source,
+          imageQuality: 85,
+        );
+        if (image != null) {
+          final bytes = await image.readAsBytes();
+          setState(() {
+            _imageBytes = bytes;
+            _imageFile = null;
+            _currentFilterName = 'Original';
+          });
+        }
+      } catch (e) {
+        _showSnackBar('❌ Error al invocar la imagen: $e');
       }
+      return;
+    }
+
+    // 📱 MÓVIL: Manejo inteligente de permisos según la versión de Android
+    bool hasPermission = false;
+    
+    if (source == ImageSource.camera) {
+      // Para cámara, siempre pedimos permiso de cámara
+      final status = await Permission.camera.request();
+      hasPermission = status.isGranted;
+    } else {
+      // Para galería, detectamos la versión de Android
+      if (await Permission.photos.isGranted || await Permission.photos.isLimited) {
+        hasPermission = true;
+      } else {
+        // Android 13+ usa READ_MEDIA_IMAGES
+        // Android 12 y anteriores usan STORAGE
+        final photosStatus = await Permission.photos.request();
+        final storageStatus = await Permission.storage.request();
+        hasPermission = photosStatus.isGranted || storageStatus.isGranted;
+      }
+    }
+
+    if (!hasPermission) {
+      _showSnackBar('⚠️ Permiso denegado. La magia requiere tu autorización.');
+      // Ofrecer abrir configuración si el usuario denegó permanentemente
+      if (await Permission.photos.isPermanentlyDenied || 
+          await Permission.storage.isPermanentlyDenied) {
+        _showOpenSettingsDialog();
+      }
+      return;
     }
 
     try {
@@ -91,24 +130,42 @@ class _FotoMagiaHomeState extends State<FotoMagiaHome> {
       );
 
       if (image != null) {
-        if (kIsWeb) {
-          final bytes = await image.readAsBytes();
-          setState(() {
-            _imageBytes = bytes;
-            _imageFile = null;
-            _currentFilterName = 'Original';
-          });
-        } else {
-          setState(() {
-            _imageFile = File(image.path);
-            _imageBytes = null;
-            _currentFilterName = 'Original';
-          });
-        }
+        setState(() {
+          _imageFile = File(image.path);
+          _imageBytes = null;
+          _currentFilterName = 'Original';
+        });
       }
     } catch (e) {
       _showSnackBar('❌ Error al invocar la imagen: $e');
     }
+  }
+
+  // 🛠️ Diálogo para abrir configuración si el permiso fue denegado permanentemente
+  void _showOpenSettingsDialog() {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('🔒 Permiso necesario'),
+        content: const Text(
+          'Para usar la galería, necesitamos permiso para acceder a tus fotos. '
+          '¿Deseas abrir la configuración para habilitarlo?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              openAppSettings();
+            },
+            child: const Text('Abrir Configuración'),
+          ),
+        ],
+      ),
+    );
   }
 
   // ---------------------------------------------------------
